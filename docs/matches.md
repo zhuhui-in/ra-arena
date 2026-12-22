@@ -161,6 +161,19 @@ ra-arena-vera verify --config engine/round-1.json --replay replays/round-1.json 
 
 两个竞赛版本分别放在 `runtime/maps/YiKuaiDi.yrm` 和 `runtime/maps/YiKuaiDiOre.yrm`；不拿同名改图替换。无矿柱版可从[社区地图包](https://www.wancili.com/thread-78990-1-1.html)提取。别名核验 SHA-256：`plot` 为 `e5b375fd96078566ca689e3327f6419cbe2968637447531ee3089320803f4821`，`plot-ore` 为 `ae35dbad1f3c269edac49dc7008778034cb6752700ff869fb8e2249cf48f85b2`。获取经校验的无矿柱版后，运行 `python tools/make-plot-ore.py runtime/maps/YiKuaiDi.yrm runtime/maps/YiKuaiDiOre.yrm` 生成同版矿柱图；脚本核验输入和输出 SHA-256，不覆盖已有地图。`plot` 版开局黑幕下基地车只有本地视野；展开建造厂触发该图的卫星视野，丢失最后一个有效来源会重置本席黑幕。关闭灰雾不等于关闭黑幕，也不取消隐形或裂缝发生器限制。某些地图出生点需移动基地车后才能展开。
 
+## 开发用初始部队（非排名）
+
+单位微操或数值自测可在 `rules: "tactical"`、`unitCount: 0` 的配置里增加 `initialUnits`，直接指定 frame 0 的对象。`seat` 从 0 起，对应 `lineup` 或本轮的席位顺序；`type` 是 rulesmd 的对象 ID，例如 `HTNK`（犀牛重型坦克）和 `NALASR`（苏军哨戒炮）。省略 `x`/`y` 时放在该席出生点或附近的空闲格，省略 `facing` 时朝北（0）。受控席的移动单位默认 Guard，内置 AI 席默认 AreaGuard；建筑用 Guard。
+
+```json
+"initialUnits": [
+  { "seat": 0, "type": "HTNK" },
+  { "seat": 1, "type": "NALASR", "x": 82, "y": 54 }
+]
+```
+
+该入口取代随机初始部队，只供本地开发自测：必须关闭基地且不发放额外起始单位，不能和 `gameMode`、`defense`、`lobby`、Land Rush、`unverifiedObjective`、`--live-out` 同用，也不进入排名或混排计分。回放在顶层记录 `arena_initial_units`，复核时必须带原配置：`ra-arena-vera verify --config ENGINE_CONFIG --replay REPLAY`；不带 `--config` 的回放校验会明确拒绝。实现位于主机 `engines/vera/host/src/initial_units.rs`，完整字段、约束和复核流程见[开发用初始部队](initial-units.md)。
+
 ## 时间与记录
 
 VERA 以 45 帧/游戏秒换算。`maxGameMinutes` 取 1–60，完整模式默认 10 分钟；战术模式未指定分钟时为 4500 帧。显式 `maxFrames`（30–216000）优先于分钟数。`matchSeconds` 是独立的全局墙钟保护（并非游戏秒）；VERA 默认取 30 分钟与游戏时间三倍加 `loadSeconds` 的较大值。锁步不按实时节流；`--timing realtime` 的逾期决策按等待处理。BOT CPU/墙钟预算见[进程协议](bot-protocol.md#计时限制和弃权)。原版速度表见 [CnCNet 指南](cncnet.md#原版计时)。

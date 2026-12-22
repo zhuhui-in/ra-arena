@@ -44,7 +44,10 @@ internal sealed record ArenaConfig
     public int? NativeAiSide { get; init; }
     /// Optional difficulty for 1v1 nativeAiSide skirmish: "easy", "normal"/"medium", or "hard"/"brutal" (default), or "vera".
     public string? NativeAiDifficulty { get; init; }
-    public int UnitCount { get => _unitCount ?? (FullGame ? 0 : 4); init => _unitCount = value; }
+    /// Dev/self-test only: explicit frame-zero objects per seat (rules: tactical, unitCount: 0).
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public InitialUnitSpec[]? InitialUnits { get; init; }
+    public int UnitCount { get => _unitCount ?? (FullGame || InitialUnits is { Length: > 0 } ? 0 : 4); init => _unitCount = value; }
     public int StartingCredits { get; init; } = 10000;
     public bool Superweapons { get; init; }
     public bool AllowPowerToggle { get; init; }
@@ -98,6 +101,9 @@ internal sealed record FixedAiSeat(
 }
 
 internal sealed record LineupSeat(string Bot, int? Side = null, int? Team = null, int? Waypoint = null);
+
+/// Dev/self-test starting object. `seat` is zero-based and matches the round's seat order.
+internal sealed record InitialUnitSpec(int Seat, string Type, int? X = null, int? Y = null, int? Facing = null);
 
 /// Per-seat launch details of a multi-seat round. Native seats follow every bot seat.
 internal sealed record RoundSeat(string Name, int Side, int? Team, int Waypoint, bool Native, string? Difficulty = null);
@@ -404,9 +410,28 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             throw new ArgumentException("rules must be full or tactical");
         if (cfg.ShortGame == true && !cfg.FullGame)
             throw new ArgumentException("shortGame requires rules: full");
+        if (cfg.InitialUnits is { Length: > 0 } initial)
+        {
+            if (cfg.FullGame) throw new ArgumentException("initialUnits requires rules: tactical");
+            if (cfg.UnitCount != 0) throw new ArgumentException("initialUnits requires unitCount: 0");
+            if (cfg.GameMode is not null || cfg.Defense is not null || cfg.Lobby is not null)
+                throw new ArgumentException("initialUnits is dev-only and cannot use gameMode, defense or lobby");
+            foreach (var unit in initial)
+            {
+                if (unit is null || unit.Seat is < 0 or > MaxSeats - 1)
+                    throw new ArgumentException("initialUnits seat must be 0..7");
+                if (string.IsNullOrWhiteSpace(unit.Type) || unit.Type.Length > 24 ||
+                    unit.Type.Any(c => c is < (char)0x21 or > (char)0x7e))
+                    throw new ArgumentException("initialUnits type must be a rule object id such as HTNK or NALASR");
+                if (unit.X.HasValue != unit.Y.HasValue || unit.X is < 0 or > 511 || unit.Y is < 0 or > 511)
+                    throw new ArgumentException("initialUnits needs both x and y in 0..511, or neither");
+                if (unit.Facing is < 0 or > 255)
+                    throw new ArgumentException("initialUnits facing must be 0..255");
+            }
+        }
         if (cfg.Trace is not ("own" or "compact" or "none")) throw new ArgumentException("trace must be own, compact or none");
         if (cfg.TraceBot is { } own && !paths.ContainsKey(own)) throw new ArgumentException("traceBot must name a configured bot");
-        Check(cfg.UnitCount, cfg.FullGame ? 0 : 1, 10, "unitCount");
+        Check(cfg.UnitCount, cfg.FullGame || cfg.InitialUnits is { Length: > 0 } ? 0 : 1, 10, "unitCount");
         Check(cfg.StartingCredits, 1000, 100_000, "startingCredits");
         Check(cfg.GameSpeed, 0, 6, "gameSpeed");
         Check(cfg.BotMs, 25, 2_000, "botMs");

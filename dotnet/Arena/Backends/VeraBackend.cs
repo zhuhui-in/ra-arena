@@ -322,6 +322,13 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (cfg.Crates) doc["crates"] = true;
         if (!cfg.Shroud) doc["shroud"] = false;
         doc["fogOfWar"] = cfg.FogOfWar == true;
+        if (cfg.InitialUnits is { Length: > 0 } initialUnits)
+        {
+            int seatCount = round.Seats?.Length ?? round.Bots.Length;
+            if (initialUnits.Any(u => u.Seat >= seatCount))
+                throw new ArgumentException("initialUnits seat exceeds the round's seats");
+            doc["initialUnits"] = initialUnits.Select(InitialUnitDoc).ToArray();
+        }
         if (_ruleChunks) doc["ruleChunks"] = true;
         if (_terrainGems)
             doc["terrainGems"] = true;
@@ -508,6 +515,15 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     }
 
     // Optional seat fields are omitted entirely: the host's strict serde rejects unknown keys.
+    private static Dictionary<string, object> InitialUnitDoc(InitialUnitSpec unit)
+    {
+        var row = new Dictionary<string, object> { ["seat"] = unit.Seat, ["type"] = unit.Type };
+        if (unit.X is { } x) row["x"] = x;
+        if (unit.Y is { } y) row["y"] = y;
+        if (unit.Facing is { } facing) row["facing"] = facing;
+        return row;
+    }
+
     private static Dictionary<string, object> SeatDoc(string name, int side, int color, int waypoint, int? team, bool native, string? difficulty = null)
     {
         var seat = new Dictionary<string, object> { ["name"] = name, ["side"] = side, ["color"] = color, ["startWaypoint"] = waypoint };

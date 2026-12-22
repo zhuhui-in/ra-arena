@@ -5,6 +5,7 @@ pub mod config;
 pub mod contacts;
 pub mod controllers;
 pub mod defense;
+pub mod initial_units;
 #[path = "../../../../protocol/generated/rust/scenario.rs"]
 mod scenario;
 pub mod stages;
@@ -139,6 +140,10 @@ pub fn run_reviewable(
     ensure!(
         live_out != Some(replay_out),
         "live and completed replay outputs must differ"
+    );
+    ensure!(
+        cfg.initial_units.is_empty() || live_out.is_none(),
+        "initialUnits requires a headless match without live output"
     );
     let mut live = live_out
         .map(ra_arena_live_replay::Writer::open)
@@ -604,9 +609,18 @@ fn run_match(
     log.finish(sim);
     if let (Some(policy), Some(result)) = (&cfg.defense, &decision) {
         let proof = defense::Proof { policy: policy.clone(), decision: result.clone() };
-        replay::write_scenario(&log, replay_out, Some(&proof), None)?;
+        replay::write_scenario(&log, replay_out, Some(&proof), None, false, &cfg.initial_units)?;
     } else if cfg.unverified_objective || cfg.land_rush_sha256.is_some() {
-        replay::write_scenario(&log, replay_out, None, cfg.land_rush_sha256.as_deref())?;
+        replay::write_scenario(
+            &log,
+            replay_out,
+            None,
+            cfg.land_rush_sha256.as_deref(),
+            true,
+            &cfg.initial_units,
+        )?;
+    } else if !cfg.initial_units.is_empty() {
+        replay::write_scenario(&log, replay_out, None, None, false, &cfg.initial_units)?;
     } else {
         ensure!(cfg.defense.is_none(), "missing defense decision");
         replay::write(&log, replay_out)?;

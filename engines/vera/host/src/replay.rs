@@ -64,6 +64,8 @@ pub fn write_scenario(
     path: &Path,
     proof: Option<&crate::defense::Proof>,
     land_rush: Option<&str>,
+    unverified: bool,
+    initial_units: &[crate::config::InitialUnit],
 ) -> Result<()> {
     #[derive(serde::Serialize)]
     struct Envelope<'a> {
@@ -73,6 +75,8 @@ pub fn write_scenario(
         arena_unverified_objective: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         arena_land_rush_sha256: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arena_initial_units: Option<&'a [crate::config::InitialUnit]>,
         #[serde(flatten)]
         log: &'a ReplayLog,
     }
@@ -82,8 +86,9 @@ pub fn write_scenario(
         &mut writer,
         &Envelope {
             arena_defense: proof,
-            arena_unverified_objective: proof.is_none() && land_rush.is_none(),
+            arena_unverified_objective: unverified,
             arena_land_rush_sha256: land_rush,
+            arena_initial_units: (!initial_units.is_empty()).then_some(initial_units),
             log,
         },
     )?;
@@ -101,6 +106,7 @@ fn verify_seats(
     log: &ReplayLog,
     map: &str,
     policy: Option<Adjudication<'_>>,
+    initial_units: &[crate::config::InitialUnit],
     seek: Option<(&MatchConfig, usize, u64)>,
     review_path: Option<&Path>,
     trace_seat: Option<usize>,
@@ -121,7 +127,9 @@ fn verify_seats(
         }
         None => (vec![], vec![]),
         Some(Adjudication::Room(cfg)) => {
-            ensure!(cfg.stock_mode.is_some() || review_path.is_some() || trace_seat.is_some() || review_frame.is_some(), "room verification requires an explicit mode");
+            ensure!(cfg.stock_mode.is_some() || !cfg.initial_units.is_empty()
+                || review_path.is_some() || trace_seat.is_some() || review_frame.is_some(),
+                "room verification requires an explicit mode");
             (vec![], vec![])
         }
     };
@@ -136,6 +144,13 @@ fn verify_seats(
         None,
     )
     .map_err(|e| anyhow!("{e}"))?;
+    if !initial_units.is_empty() {
+        let cfg = match &policy {
+            Some(Adjudication::Room(cfg)) => *cfg,
+            _ => return Err(anyhow!("replay with initialUnits requires --config")),
+        };
+        crate::launch::apply_initial_units(&mut game, cfg)?;
+    }
     prepare_authored_replay_world(&mut game.runtime.simulation);
     let mut cursor = ReplayPlayback::prepare(
         &mut game.runtime,
@@ -348,6 +363,8 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
         arena_land_rush_sha256: Option<String>,
         #[serde(default)]
         arena_unverified_objective: bool,
+        #[serde(default)]
+        arena_initial_units: Vec<crate::config::InitialUnit>,
     }
     use std::io::Read;
     let mut bytes = vec![];
@@ -361,6 +378,11 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
         "unverified objective cannot have a defense decision or elimination score tail");
     ensure!(!startup.arena_defense() || meta.arena_defense.is_some(),
         "missing Arena defense proof");
+    ensure!(meta.arena_initial_units.is_empty() || expected_config.is_some(),
+        "replay with initialUnits requires --config");
+    ensure!(meta.arena_initial_units.is_empty()
+        || (meta.arena_defense.is_none() && meta.arena_land_rush_sha256.is_none()),
+        "initialUnits cannot be combined with defense or Land Rush");
     if log.arena_engine.as_deref() == Some(ra_arena_live_replay::engine::IDENTITY) {
         ensure!(startup.arena_defense() == meta.arena_defense.is_some(),
             "defense clock does not match replay policy");
@@ -427,6 +449,10 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
             expected.defense.as_ref() == meta.arena_defense.as_ref().map(|proof| &proof.policy),
             "replay does not match expected defense policy"
         );
+        ensure!(
+            expected.initial_units == meta.arena_initial_units,
+            "replay does not match expected initialUnits"
+        );
         room = Some(expected);
     }
     if let Some(i) = trace_seat {
@@ -445,6 +471,7 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
             &log,
             map_beside.as_deref().unwrap_or(map_name),
             Some(Adjudication::Room(cfg)),
+            &meta.arena_initial_units,
             seek,
             review_path, trace_seat, review_frame,
         )?
@@ -454,11 +481,13 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
             &log,
             map_beside.as_deref().unwrap_or(map_name),
             Some(Adjudication::Defense(proof, room.as_ref())),
+            &meta.arena_initial_units,
             seek,
             review_path, trace_seat, review_frame,
         )?
     } else if meta.arena_land_rush_sha256.is_some() {
-        verify_seats(retail, &log, map_beside.as_deref().unwrap_or(map_name), None, None, None, None, None)?
+        verify_seats(retail, &log, map_beside.as_deref().unwrap_or(map_name), None, &[],
+            None, None, None, None)?
     } else {
         vera20k_core::headless_scenario::verify_replay(retail, &log, map_beside.as_deref())
             .map_err(|e| anyhow!("{e}"))?

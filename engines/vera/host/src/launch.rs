@@ -222,6 +222,60 @@ pub(crate) fn planned_session(cfg: &MatchConfig) -> Result<SkirmishLaunchSession
     Ok(launch)
 }
 
+pub(crate) fn start_cells(
+    map: &vera20k_core::map::map_file::MapFile,
+    cfg: &MatchConfig,
+) -> Result<Vec<Cell>> {
+    let starts = cfg
+        .seats
+        .iter()
+        .map(|seat| {
+            let waypoint = seat.start_waypoint;
+            map.waypoints
+                .get(&u32::from(waypoint))
+                .map(|wp| (wp.rx, wp.ry))
+                .ok_or_else(|| anyhow!("start waypoint {waypoint} is missing from the map"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        starts
+            .iter()
+            .enumerate()
+            .all(|(i, cell)| !starts[..i].contains(cell)),
+        "start waypoints share a cell"
+    );
+    Ok(starts)
+}
+
+fn spawn_initial_units(
+    scene: &mut HeadlessScenario,
+    cfg: &MatchConfig,
+    owners: &[InternedId],
+    starts: &[Cell],
+) -> Result<()> {
+    if cfg.initial_units.is_empty() {
+        return Ok(());
+    }
+    let runtime = &mut scene.runtime;
+    crate::initial_units::apply(
+        &mut runtime.simulation,
+        &runtime.resources.rules,
+        owners,
+        starts,
+        cfg,
+    )
+}
+
+/// Rebuild the configured frame-zero objects during replay verification.
+pub(crate) fn apply_initial_units(scene: &mut HeadlessScenario, cfg: &MatchConfig) -> Result<()> {
+    if cfg.initial_units.is_empty() {
+        return Ok(());
+    }
+    let owners = resolve_owners(scene.sim(), cfg)?;
+    let starts = start_cells(&scene.map, cfg)?;
+    spawn_initial_units(scene, cfg, &owners, &starts)
+}
+
 pub(crate) fn resolve_owners(sim: &Simulation, cfg: &MatchConfig) -> Result<Vec<InternedId>> {
     let controlled = cfg.controlled_seats();
     let owners = cfg
@@ -306,26 +360,8 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
         );
     }
     let owners = resolve_owners(sim, cfg)?;
-    let starts = cfg
-        .seats
-        .iter()
-        .map(|seat| {
-            let waypoint = seat.start_waypoint;
-            scene
-                .map
-                .waypoints
-                .get(&u32::from(waypoint))
-                .map(|wp| (wp.rx, wp.ry))
-                .ok_or_else(|| anyhow!("start waypoint {waypoint} is missing from the map"))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    ensure!(
-        starts
-            .iter()
-            .enumerate()
-            .all(|(i, cell)| !starts[..i].contains(cell)),
-        "start waypoints share a cell"
-    );
+    let starts = start_cells(&scene.map, cfg)?;
+    spawn_initial_units(&mut scene, cfg, &owners, &starts)?;
     Ok(Match {
         scene,
         launch,

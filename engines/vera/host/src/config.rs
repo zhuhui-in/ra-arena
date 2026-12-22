@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub use crate::protocol::MAX_ORDERS_PER_STEP;
 /// Every seat needs its own start waypoint (0..=7) and retail colour (8).
@@ -37,6 +37,23 @@ pub struct SeatConfig {
     pub difficulty: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InitialUnit {
+    /// Zero-based seat index (matches `seats` order).
+    pub seat: usize,
+    /// Rule object id, e.g. `HTNK` (Rhino Heavy Tank) or `NALASR` (Sentry Gun).
+    #[serde(rename = "type")]
+    pub type_id: String,
+    /// Optional absolute map cell; omitted places at/near the seat's start.
+    #[serde(default)]
+    pub x: Option<u16>,
+    #[serde(default)]
+    pub y: Option<u16>,
+    #[serde(default)]
+    pub facing: Option<u8>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MatchConfig {
@@ -56,6 +73,11 @@ pub struct MatchConfig {
     pub land_rush_sha256: Option<String>,
     pub seed: u32,
     pub seats: Vec<SeatConfig>,
+    /// Dev/self-test only: explicit frame-zero objects per seat. Replaces the
+    /// random starting force when non-empty; requires tactical rules and
+    /// `unitCount: 0`.
+    #[serde(default)]
+    pub initial_units: Vec<InitialUnit>,
     pub native_ai_side: Option<usize>,
     #[serde(default = "credits")]
     pub starting_credits: i32,
@@ -173,6 +195,9 @@ impl MatchConfig {
     }
 
     pub fn units(&self) -> i32 {
+        if self.unit_count.is_none() && !self.initial_units.is_empty() {
+            return 0;
+        }
         self.unit_count.unwrap_or(if self.full() { 0 } else { 4 })
     }
 
@@ -272,9 +297,41 @@ impl MatchConfig {
             "startingCredits out of range"
         );
         ensure!(
-            ((if self.full() { 0 } else { 1 })..=10).contains(&self.units()),
+            ((if self.full() || !self.initial_units.is_empty() { 0 } else { 1 })..=10)
+                .contains(&self.units()),
             "unitCount out of range"
         );
+        if !self.initial_units.is_empty() {
+            ensure!(!self.full(), "initialUnits requires rules: tactical");
+            ensure!(self.units() == 0, "initialUnits requires unitCount: 0");
+            ensure!(
+                self.stock_mode.is_none()
+                    && self.defense.is_none()
+                    && self.land_rush_sha256.is_none()
+                    && !self.unverified_objective,
+                "initialUnits is dev-only and cannot use stock modes, defense, Land Rush or unverified objectives"
+            );
+            for unit in &self.initial_units {
+                ensure!(
+                    unit.seat < self.seats.len(),
+                    "initialUnits seat out of range"
+                );
+                ensure!(
+                    !unit.type_id.trim().is_empty()
+                        && unit.type_id.len() <= 24
+                        && unit.type_id.bytes().all(|b| b.is_ascii_graphic()),
+                    "invalid initialUnits type"
+                );
+                ensure!(
+                    unit.x.is_some() == unit.y.is_some(),
+                    "initialUnits needs both x and y, or neither"
+                );
+                ensure!(
+                    unit.x.is_none_or(|x| x < 512) && unit.y.is_none_or(|y| y < 512),
+                    "initialUnits cell out of range"
+                );
+            }
+        }
         ensure!(
             self.full() || self.short_game != Some(true),
             "shortGame requires bases"
