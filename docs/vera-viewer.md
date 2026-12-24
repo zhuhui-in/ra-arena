@@ -33,7 +33,7 @@ cargo +1.98.0 build --manifest-path third_party/vera20k/Cargo.toml --locked --pr
 .\target\release\ra-arena-vera verify --replay match.json
 ```
 
-自定义地图需能从零售安装目录找到，或与回放放在同一目录（也会查找上一级）。JSONL 文件不因封口变成普通 JSON；用 `--arena-follow` 重看 JSONL，用 `--arena-replay` 打开 `--replay-out` 的完整回放。
+自定义地图需能从零售安装目录找到，或与回放放在同一目录（也会查找上一级）。JSONL 文件不因封口变成普通 JSON；用 `--arena-follow` 重看 JSONL，用 `--arena-replay` 打开 `--replay-out` 的完整回放。带开发自测 `arena_initial_units` 的回放也会在开局哈希校验前自动重建记录的 frame 0 对象，无需再带主机配置。
 
 `--arena-replay` 可重复传入 `--replay-color 玩家名=色表名`，按回放中的玩家名覆盖显示配色。色表名来自游戏的 `[Colors]`，例如 `Orange` 和 `Green`，两项均不区分 ASCII 大小写。配色只用于渲染，回放文件和模拟校验不变。
 

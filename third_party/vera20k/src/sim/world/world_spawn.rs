@@ -1296,6 +1296,28 @@ fn commit_map_placement_mission(
 }
 
 impl Simulation {
+    /// Finish a building placed by the host's frame-zero `initialUnits`
+    /// adapter through construct/reveal: apply the Unlimbo's Idle body at once
+    /// (native `Begin_Mode` applies a new mode immediately under ScenarioInit,
+    /// `0x004477A2..0x004477B0`, which VERA's queueing Begin_Mode does not) and
+    /// run the ordinary GrandOpening. Without this the body stays in
+    /// Construction and `actually_placed` stays false, so `building_image`
+    /// draws the Buildup SHP beneath the separate voxel turret.
+    pub fn finish_initial_unit_building(&mut self, stable_id: u64, rules: &RuleSet) {
+        self.substrate.entities.initialize_building_idle_body(
+            stable_id,
+            self.session.binary_frame() as i32,
+        );
+        self.grand_opening(
+            stable_id,
+            false,
+            true,
+            rules,
+            Some(rules.overlay_registry()),
+            &mut FrameEffects::empty(),
+        );
+    }
+
     /// Tests' entry to [`building_enter_idle_mode`] on the world's owners.
     #[cfg(test)]
     pub(crate) fn building_enter_idle_mode(

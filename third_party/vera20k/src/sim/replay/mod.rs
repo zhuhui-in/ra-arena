@@ -6,7 +6,10 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+mod initial_units;
 mod player;
+// ARENA-PATCH(19): recorded dev-only initial objects shared by the viewer and verifier.
+pub use initial_units::ArenaInitialUnit;
 pub use player::*;
 
 impl ReplayLog {

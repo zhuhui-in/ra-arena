@@ -105,6 +105,14 @@ dotnet run --project dotnet/Arena -c Release -- run --config runtime/init-units-
 ra-arena-vera verify --config runs/init-units-long/engine/round-1.json --replay runs/init-units-long/replays/round-1.json --ra2-dir GAME_DIR
 ```
 
+观战器可直接打开这类回放，无需额外配置。加载阶段会解析顶层的 `arena_initial_units`，在恢复开局会话和核对开局哈希前，按同一套构造与放置逻辑重建起始对象，再逐帧校验：
+
+```powershell
+.\target\fast\ra-arena-viewer --arena-replay runs/init-units-long/replays/round-1.json --ra2-dir "$env:RA2_DIR"
+```
+
+可用 `--replay-capture <绝对路径.png>` 写出末帧 PNG 与哈希校验回执；回执中的 `verification.checked_hashes` 应等于回放 `ticks` 数，`recorded_final_state_hash` 应等于最终哈希。
+
 ## 实现位置
 
 | 文件 | 作用 |
@@ -113,7 +121,11 @@ ra-arena-vera verify --config runs/init-units-long/engine/round-1.json --replay 
 | `engines/vera/host/src/initial_units.rs` | 通过 `construct_object_limbo_at_height`、`reveal_constructed_object_at_height`、`mission_assign_exact` 放置对象；建筑和移动单位分别做可放置检查。 |
 | `engines/vera/host/src/launch.rs` | 开局加载场景后、记录回放前调用 `initial_units::apply`；抽出 `start_cells` 并给回放复核复用。 |
 | `engines/vera/host/src/lib.rs` | 禁止与 live 输出同用；把 `initialUnits` 写入回放。 |
-| `engines/vera/host/src/replay.rs` | 读写并核对回放顶层的 `arena_initial_units`，复核时重建初始对象。 |
+| `engines/vera/host/src/replay.rs` | 读写并核对回放顶层的 `arena_initial_units`；复核时的重建由引擎共享回放加载器完成。 |
+| `third_party/vera20k/src/sim/replay/initial_units.rs` | 回放加载阶段按记录重建起始对象：先于恢复开局会话落位，再供观战器和主机复核逐帧校验。 |
+| `third_party/vera20k/src/sim/replay/blueprint.rs` | 从回放蓝图按席位顺序读取人类席与 AI 席的起始 waypoint。 |
+| `third_party/vera20k/src/sim/replay/player.rs` | `ReplayLog` 解析 `arena_initial_units`，并在 `ReplayPlayback::prepare` 中调用重建。 |
+| `third_party/vera20k/src/sim/replay/mod.rs` | 导出 `ArenaInitialUnit` 并挂载回放初始对象模块。 |
 | `dotnet/Arena/MatchPlan.cs` | `ArenaConfig.InitialUnits` 定义与裁判侧校验。 |
 | `dotnet/Arena/Backends/VeraBackend.cs` | 把 `initialUnits` 透传到每轮的引擎配置。 |
 | `docs/matches.md` | 简要说明入口和复核要求。 |

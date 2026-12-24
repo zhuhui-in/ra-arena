@@ -14,8 +14,8 @@ use crate::sim::scenario_bootstrap::{
 };
 use crate::sim::scenario_session::ScenarioSession;
 use crate::skirmish_launch::{
-    BotSeat, PreFillHouseRoster, SKIRMISH_MAX_SLOT_COUNT, SkirmishAiSlot, SkirmishHumanSlot,
-    SkirmishLaunchMode, SkirmishLaunchOptions, SkirmishLaunchSession,
+    BotSeat, LaunchStartPosition, PreFillHouseRoster, SKIRMISH_MAX_SLOT_COUNT, SkirmishAiSlot,
+    SkirmishHumanSlot, SkirmishLaunchMode, SkirmishLaunchOptions, SkirmishLaunchSession,
 };
 use crate::skirmish_modes::MpModeClass;
 
@@ -255,6 +255,31 @@ impl MatchStartBlueprint {
             "invalid replay launch choices"
         );
         Ok(())
+    }
+
+    // ARENA-PATCH(19): seat-indexed start waypoints for replay initialUnits.
+    pub(crate) fn seat_start_waypoints(&self) -> Result<Vec<(bool, u32)>> {
+        let facts = self
+            .slot_facts()
+            .context("replay uses the authored House roster rather than player slots")?;
+        let seats = facts
+            .humans
+            .iter()
+            .map(|human| (true, human.slot.start_position))
+            .chain(
+                facts
+                    .opponents
+                    .iter()
+                    .map(|opponent| (false, opponent.start_position)),
+            )
+            .map(|(human, position)| match position {
+                LaunchStartPosition::Position(index) => Ok((human, u32::from(index))),
+                LaunchStartPosition::Auto => {
+                    anyhow::bail!("replay seat uses an automatic start position")
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(seats)
     }
 
     pub(super) fn launch_descriptor(

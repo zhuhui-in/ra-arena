@@ -106,7 +106,6 @@ fn verify_seats(
     log: &ReplayLog,
     map: &str,
     policy: Option<Adjudication<'_>>,
-    initial_units: &[crate::config::InitialUnit],
     seek: Option<(&MatchConfig, usize, u64)>,
     review_path: Option<&Path>,
     trace_seat: Option<usize>,
@@ -144,13 +143,6 @@ fn verify_seats(
         None,
     )
     .map_err(|e| anyhow!("{e}"))?;
-    if !initial_units.is_empty() {
-        let cfg = match &policy {
-            Some(Adjudication::Room(cfg)) => *cfg,
-            _ => return Err(anyhow!("replay with initialUnits requires --config")),
-        };
-        crate::launch::apply_initial_units(&mut game, cfg)?;
-    }
     prepare_authored_replay_world(&mut game.runtime.simulation);
     let mut cursor = ReplayPlayback::prepare(
         &mut game.runtime,
@@ -471,7 +463,6 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
             &log,
             map_beside.as_deref().unwrap_or(map_name),
             Some(Adjudication::Room(cfg)),
-            &meta.arena_initial_units,
             seek,
             review_path, trace_seat, review_frame,
         )?
@@ -481,12 +472,11 @@ pub fn verify_projected(retail: &Path, path: &Path, expected_config: Option<&Pat
             &log,
             map_beside.as_deref().unwrap_or(map_name),
             Some(Adjudication::Defense(proof, room.as_ref())),
-            &meta.arena_initial_units,
             seek,
             review_path, trace_seat, review_frame,
         )?
     } else if meta.arena_land_rush_sha256.is_some() {
-        verify_seats(retail, &log, map_beside.as_deref().unwrap_or(map_name), None, &[],
+        verify_seats(retail, &log, map_beside.as_deref().unwrap_or(map_name), None,
             None, None, None, None)?
     } else {
         vera20k_core::headless_scenario::verify_replay(retail, &log, map_beside.as_deref())

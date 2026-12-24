@@ -80,6 +80,9 @@ pub struct ReplayLog {
     // ARENA-PATCH(3): engine provenance is independent of all wire versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena_engine: Option<String>,
+    // ARENA-PATCH(19): host-recorded dev-only frame-zero objects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arena_initial_units: Vec<super::initial_units::ArenaInitialUnit>,
     pub header: ReplayHeader,
     /// Present only for a self-contained, freshly constructed authored match.
     /// Diagnostic segments without a fresh launch record commands and hashes.
@@ -424,6 +427,7 @@ impl ReplayLog {
     pub fn new(header: ReplayHeader) -> Self {
         Self {
             arena_engine: None,
+            arena_initial_units: Vec::new(),
             header,
             startup: None,
             ticks: Vec::new(),
@@ -728,6 +732,16 @@ impl ReplayPlayback {
         // as stock Cooperative does. Its globals also reset Tag timers.
         if let Some(record) = startup.blueprint().campaign_carry_over() {
             sim.restore_campaign_carry_over(record, &runtime.resources.rules);
+        }
+        // ARENA-PATCH(19): rebuild recorded frame-zero objects before the restored
+        // startup session replaces the fresh loader's object counters.
+        if !replay.arena_initial_units.is_empty() {
+            super::initial_units::apply_replay(
+                sim,
+                &runtime.resources.rules,
+                startup.blueprint(),
+                &replay.arena_initial_units,
+            )?;
         }
         let admitted = startup.session().clone();
         let admitted = if startup.authored_campaign().is_some() {

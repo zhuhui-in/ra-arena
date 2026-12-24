@@ -266,16 +266,6 @@ fn spawn_initial_units(
     )
 }
 
-/// Rebuild the configured frame-zero objects during replay verification.
-pub(crate) fn apply_initial_units(scene: &mut HeadlessScenario, cfg: &MatchConfig) -> Result<()> {
-    if cfg.initial_units.is_empty() {
-        return Ok(());
-    }
-    let owners = resolve_owners(scene.sim(), cfg)?;
-    let starts = start_cells(&scene.map, cfg)?;
-    spawn_initial_units(scene, cfg, &owners, &starts)
-}
-
 pub(crate) fn resolve_owners(sim: &Simulation, cfg: &MatchConfig) -> Result<Vec<InternedId>> {
     let controlled = cfg.controlled_seats();
     let owners = cfg

@@ -76,6 +76,11 @@ pub fn apply(
             _ if unit.seat < cfg.controlled_seats() => MissionType::Guard,
             _ => MissionType::AreaGuard,
         };
+        if category == ObjectCategory::Building {
+            // Leave the building standing finished, as an authored frame-zero
+            // building does: Idle body plus grand opening for `actually_placed`.
+            sim.finish_initial_unit_building(placed, rules);
+        }
         let _ = sim.mission_assign_exact(
             placed,
             MissionId::from_known(mission),
