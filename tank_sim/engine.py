@@ -18,7 +18,9 @@ Frame timing (VERA convention):
 """
 from __future__ import annotations
 
+import heapq
 import json
+import math
 import os
 import struct
 
@@ -43,6 +45,45 @@ def _f64(bits: int) -> float:
 STOP_FRACTION = _f64(C.STOP_FRACTION_BITS)
 RESIDUAL_RECIP = _f64(C.RESIDUAL_RECIP_BITS)
 TERMINAL_RECIP = _f64(C.TERMINAL_RECIP_BITS)
+
+
+def _f32(x: float) -> float:
+    return struct.unpack("<f", struct.pack("<f", float(x)))[0]
+
+
+# PathFinding (VERA20K / gamemd corridor A*) constants for an open,
+# single-layer flat map.  The ordinal tiebreaks are the float32 constants at
+# 0x0081872C; the heap priority weights Chebyshev distance by 9/8, while the
+# paid step cost stays 1 + direction tiebreak.
+_DIR_TIEBREAK = tuple(
+    struct.unpack("<f", struct.pack("<I", bits))[0]
+    for bits in (
+        0x3A83126F, 0x3BA3D70A, 0x3B03126F, 0x3BC49BA6,
+        0x3B449BA6, 0x3BE56042, 0x3B83126F, 0x3C03126F,
+    )
+)
+_CORRIDOR_WEIGHT = 1.125
+_CORRIDOR_TURN_COST = 1.0 / 16.0
+_CORRIDOR_POSITIONING_RADIUS = 8
+
+# ApproachTarget ring search (HTNK: WEAPON_RANGE 1472 -> internal range 1344;
+# search radius 1164, one further ring every -256 while radius > 204).
+_APPROACH_ACCEPT_RANGE = 1344
+_APPROACH_RADII = (1164, 908, 652, 396)
+_APPROACH_OFFSETS = (
+    0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 8, -8,
+    16, -16, 24, -24, 32, -32, 48, -48, 64, -64,
+)
+_CELL_SEARCH_BOUND = 64
+
+
+def _cell_in_map(cx: int, cy: int) -> bool:
+    """MapClass::In_Bounds diamond for Size=0,0,25,25."""
+    if cx < 0 or cy < 0:
+        return False
+    near = C.MAP_W
+    far = C.MAP_W + C.MAP_H * 2
+    return near < cx + cy <= far and abs(cx - cy) < near
 
 
 def i16(x: int) -> int:
@@ -310,12 +351,12 @@ class Simulation:
         # locomotor destination immediately.
         tank.drive_dest = tank.track_dest
         cur = cell_of((tank.x, tank.y))
-        # path_queue words are appended; track progress (head/turn/cursor/
-        # residual/valid) is NOT cleared by a new Move order.
-        tank.path.extend(self._path_words(cur, (cx, cy)))
+        # A new Find_Path installs a fresh direction queue.  The currently
+        # active track arm keeps its head/turn progress until it completes.
+        tank.path = self._path_words(cur, (cx, cy), tank)
 
     @staticmethod
-    def _path_words(cur, dest):
+    def _straight_path_words(cur, dest):
         dx = dest[0] - cur[0]
         dy = dest[1] - cur[1]
         sx = (dx > 0) - (dx < 0)
@@ -333,6 +374,108 @@ class Simulation:
             words.extend([C.DIRECTION_DELTAS.index((0, sy))] * ry)
         return words
 
+    def _find_path_words(self, start, goal, blocked):
+        """VERTICAL-slice corridor A* on the open Flat25x25 diamond.
+
+        Simplified from VERA20K's Find_Path for a single ground-layer HTNK:
+        no bridges/tubes, close-on-generation parent storage, 1 + direction
+        tiebreak edge cost, WIDEN priority g + 9/8 Chebyshev distance, and
+        the turn penalty when the straight favour applies (>8 cells).
+        """
+        if start == goal:
+            return []
+        if not _cell_in_map(goal[0], goal[1]):
+            return self._straight_path_words(start, goal)
+        if not _cell_in_map(start[0], start[1]):
+            return self._straight_path_words(start, goal)
+
+        favor_straight = (
+            max(abs(goal[0] - start[0]), abs(goal[1] - start[1]))
+            > _CORRIDOR_POSITIONING_RADIUS
+        )
+
+        def priority(g: float, cell) -> float:
+            direct = max(abs(goal[0] - cell[0]), abs(goal[1] - cell[1]))
+            return _f32(g + _f32(float(direct) * _CORRIDOR_WEIGHT))
+
+        # closed[(x,y)] = (g, parent, direction_from_parent); write-once.
+        closed = {(start[0], start[1]): (0.0, None, -1)}
+        heap = []
+        seq = 0
+
+        def push_open(node):
+            nonlocal seq
+            seq += 1
+            heapq.heappush(heap, (node[0], seq, node))
+
+        def offer_child(held, child):
+            if held is None:
+                return child
+            if child[0] < held[0]:
+                push_open(held)
+                return child
+            push_open(child)
+            return held
+
+        def next_node(held):
+            if held is None:
+                if not heap:
+                    return None
+                return heapq.heappop(heap)[2]
+            if heap and heap[0][0] <= held[0]:
+                root = heapq.heappop(heap)[2]
+                push_open(held)
+                return root
+            return held
+
+        cur = (priority(0.0, start), start[0], start[1], 0.0, -1)
+
+        while cur is not None:
+            _, cx, cy, cur_g, pdir = cur
+            held = None
+            for d, (dx, dy) in enumerate(C.DIRECTION_DELTAS):
+                nx = cx + dx
+                ny = cy + dy
+                if not _cell_in_map(nx, ny):
+                    continue
+                key = (nx, ny)
+                if key in closed:
+                    # Close-on-generation: a cell keeps its first parent/g.
+                    continue
+                if key in blocked:
+                    continue
+                edge = _f32(1.0 + _DIR_TIEBREAK[d])
+                if favor_straight and pdir >= 0 and pdir != d:
+                    edge = _f32(edge + _CORRIDOR_TURN_COST)
+                g = _f32(cur_g + edge)
+                f = priority(g, key)
+                closed[key] = (g, (cx, cy), d)
+                if key == goal:
+                    words = []
+                    cell = goal
+                    while cell != start:
+                        _, parent, direction = closed[cell]
+                        words.append(direction)
+                        cell = parent
+                    words.reverse()
+                    return words
+                held = offer_child(held, (f, nx, ny, g, d))
+            cur = next_node(held)
+        return self._straight_path_words(start, goal)
+
+    def _path_words(self, cur, dest, tank: Tank = None):
+        if cur == dest:
+            return []
+        blocked = set()
+        if tank is not None:
+            for other in self.tanks:
+                if other is tank or not other.alive:
+                    continue
+                blocked.add(other.cell)
+        return self._find_path_words(
+            (int(cur[0]), int(cur[1])), (int(dest[0]), int(dest[1])), blocked
+        )
+
     def _navcom_stop(self, tank: Tank, now: int):
         tank.navcom = None
         tank.track_dest = None
@@ -348,7 +491,7 @@ class Simulation:
         tank.track_dest = (cx * C.CELL + C.HALF_CELL, cy * C.CELL + C.HALF_CELL, 0)
         tank.drive_dest = tank.track_dest
         if not tank.path:
-            tank.path = self._path_words(cell_of((tank.x, tank.y)), (cx, cy))
+            tank.path = self._path_words(cell_of((tank.x, tank.y)), (cx, cy), tank)
 
     # ------------------------------------------------------------ track data
     def _selected_raw(self, tank: Tank):
@@ -415,8 +558,11 @@ class Simulation:
                 if dist > 0x200:
                     # Find_Path stub: regenerate straight words toward the destination cell.
                     if tank.navcom is not None and tank.navcom[0] == "cell":
-                        tank.path = self._path_words(cell_of((tank.x, tank.y)),
-                                                     (tank.navcom[1], tank.navcom[2]))
+                        tank.path = self._path_words(
+                            cell_of((tank.x, tank.y)),
+                            (tank.navcom[1], tank.navcom[2]),
+                            tank,
+                        )
                         second = self._path_word(tank, 1)
             return second
         return second
@@ -485,8 +631,11 @@ class Simulation:
         if not self._is_really_moving(tank):
             return False
         if tank.navcom is not None and tank.navcom[0] == "cell":
-            tank.path = self._path_words(cell_of((tank.x, tank.y)),
-                                         (tank.navcom[1], tank.navcom[2]))
+            tank.path = self._path_words(
+                cell_of((tank.x, tank.y)),
+                (tank.navcom[1], tank.navcom[2]),
+                tank,
+            )
             head = self._path_word(tank, 0)
             if head is not None:
                 self._track_fresh_arm(tank, head, now)
@@ -566,7 +715,7 @@ class Simulation:
                 tank.reversed = False
                 tank.applied = 0.0
                 reached = self._track_reached_destination(tank)
-                if reached:
+                if reached or tank.navcom is None:
                     tank.track_dest = None
                     tank.drive_dest = None
                 if reached:
@@ -698,21 +847,70 @@ class Simulation:
     def _dir_to(self, tank: Tank, target: Tank) -> int:
         return nm.facing16_from_delta(target.x - tank.x, target.y - tank.y)
 
+    def _facing_step_world_xy(self, x: int, y: int, facing_word: int, radius: int):
+        # direction byte 0=N, 64=E, 128=S, 192=W; x=east, y=south.
+        angle = (facing_word & 0xFFFF) * (2.0 * math.pi / 65536.0)
+        nx = int(x + radius * math.sin(angle))
+        ny = int(y - radius * math.cos(angle))
+        return nx, ny
+
+    def _approach_cell(self, tank: Tank, target: Tank):
+        """ApproachTarget ring-cell choice (flat map, HTNK range constants).
+
+        VERA walks radii 1164, 908, 652, 396 and angular offsets around the
+        facing from the target toward the attacker, accepting the first clear
+        in-map cell whose center is within the internal 1344-lepton range.
+        """
+        tx, ty = target.x, target.y
+        facing = nm.facing16_from_delta(tank.x - tx, tank.y - ty)
+        facing_byte = ((facing + 128) >> 8) & 0xFF
+        for radius in _APPROACH_RADII:
+            for offset in _APPROACH_OFFSETS:
+                direction = ((facing_byte + offset) & 0xFF) << 8
+                wx, wy = self._facing_step_world_xy(tx, ty, direction, radius)
+                cx, cy = wx // C.CELL, wy // C.CELL
+                if not _cell_in_map(cx, cy):
+                    continue
+                cell = (cx, cy)
+                if cell == target.cell:
+                    continue
+                if any(other.alive and other.cell == cell for other in self.tanks):
+                    continue
+                center = (cx * C.CELL + C.HALF_CELL,
+                          cy * C.CELL + C.HALF_CELL, 0)
+                if self._distance_3d(center, (target.x, target.y, target.z)) \
+                        > _APPROACH_ACCEPT_RANGE:
+                    continue
+                return cell
+        return target.cell
+
+    def _stop_when_in_range_step(self, tank: Tank, now: int):
+        """Phobos ApproachTarget.StopWhenInRange (per-frame while approaching)."""
+        t = tank.attack_target
+        if tank.mission_current != C.MISSION_ATTACK or t is None or not t.alive:
+            return
+        if tank.navcom is None or not self._in_range(tank, t):
+            return
+        if not self._is_really_moving(tank):
+            return
+        tank.navcom = None
+        # StopMoving clears the destination; the retained track keeps its
+        # head/cursor and brakes at the stop speed fraction.
+        tank.track_dest = None
+        tank.drive_dest = None
+        tank.tgt_fraction = STOP_FRACTION
+        tank.tgt_apply_next = True
+
     def _approach_target(self, tank: Tank, now: int):
         t = tank.attack_target
         if t is None or not t.alive:
             return
         if self._in_range(tank, t):
-            # Phobos StopWhenInRange: stop a moving attacker
-            if self._is_really_moving(tank):
-                tank.track_dest = None
-                tank.navcom = None
-                tank.drive_dest = None
-                tank.path = []
+            self._stop_when_in_range_step(tank, now)
             return
-        ec = t.cell
-        if tank.navcom != ("cell", ec[0], ec[1]):
-            self._assign_destination_cell(tank, ec[0], ec[1])
+        cell = self._approach_cell(tank, t)
+        if tank.navcom != ("cell", cell[0], cell[1]):
+            self._assign_destination_cell(tank, cell[0], cell[1])
 
     def _dispatch_foot_mission(self, tank: Tank, now: int):
         if not self._dispatch_due(tank, now):
@@ -1129,6 +1327,7 @@ class Simulation:
                 tank.passively_acquired = False
             self._dispatch_foot_mission(tank, now)
             self._passive_acquire_step(tank, now)
+            self._stop_when_in_range_step(tank, now)
             # Foot AI tail
             tank.foot_idle_entry_latch = False
             # drive locomotor
