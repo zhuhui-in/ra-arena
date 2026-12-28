@@ -69,6 +69,11 @@ _CORRIDOR_POSITIONING_RADIUS = 8
 # ApproachTarget ring search (HTNK: WEAPON_RANGE 1472 -> internal range 1344;
 # search radius 1164, one further ring every -256 while radius > 204).
 _APPROACH_ACCEPT_RANGE = 1344
+# VERA's StopWhenInRange gate admits the approach stop slightly before the
+# firing range check (trace: center distance 1486 still stops on frame 17 while
+# the first shot at 1462 is frame 18; WEAPON_RANGE is 1472).  Keep the firing
+# check exact and model that approach-stop leeway separately.
+_STOP_WHEN_IN_RANGE_SLACK = 16
 _APPROACH_RADII = (1164, 908, 652, 396)
 _APPROACH_OFFSETS = (
     0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 8, -8,
@@ -271,6 +276,15 @@ class Simulation:
         # mission-dispatch / scan jitter overrides (optional, for debugging)
         self.mission_jitters = None
         self.scan_jitters = None
+        # Optional per-seat VERA draw sequences in call order (debug injection).
+        self.draw_overrides = None
+        self.draw_sequences = None
+        self.draw_override_misses = []
+        # VERA's approach path is prepared in the pre-move pass and becomes
+        # the active navcom one frame later (verified against the frame-by-frame
+        # south/north trace).
+        self.path_delay_frames = 1
+        self._pending_paths = []
         self.bf = 0
         self.frame = 0  # snapshot frame label (bf after the step)
         self.tanks = [Tank(0, p1[0], p1[1], p1[2], 2), Tank(1, p2[0], p2[1], p2[2], 3)]
@@ -298,7 +312,17 @@ class Simulation:
         return self.tanks[1 - tank.seat]
 
     # ------------------------------------------------------- small helpers
-    def _draw(self, low: int, high: int) -> int:
+    def _draw(self, low: int, high: int, seat: int = None, frame: int = None) -> int:
+        if self.draw_sequences is not None and seat is not None:
+            q = self.draw_sequences.get(seat)
+            if q:
+                return q.pop(0)
+            self.draw_override_misses.append((seat, frame, low, high))
+        if self.draw_overrides is not None and seat is not None and frame is not None:
+            q = self.draw_overrides.get((seat, frame))
+            if q:
+                return q.pop(0)
+            self.draw_override_misses.append((seat, frame, low, high))
         return self.rng.next_range_u32_inclusive(low, high)
 
     def _publish_fresh_speed(self, tank: Tank):
@@ -345,6 +369,13 @@ class Simulation:
         tank.mission_queued = mid
 
     def _assign_destination_cell(self, tank: Tank, cx: int, cy: int):
+        delay = getattr(self, "path_delay_frames", 0)
+        if delay > 0:
+            self._pending_paths.append((self.bf + delay, tank, cx, cy))
+            return
+        self._install_destination_cell(tank, cx, cy)
+
+    def _install_destination_cell(self, tank: Tank, cx: int, cy: int):
         tank.navcom = ("cell", cx, cy)
         tank.track_dest = (cx * C.CELL + C.HALF_CELL, cy * C.CELL + C.HALF_CELL, 0)
         # Foot Set_Destination_Internal -> Drive Move_To publishes the
@@ -837,6 +868,13 @@ class Simulation:
         d = self._distance_3d((tank.x, tank.y, tank.z), (target.x, target.y, target.z))
         return d <= C.WEAPON_RANGE
 
+    def _in_stop_when_in_range(self, tank: Tank, target: Tank) -> bool:
+        """ApproachTarget.StopWhenInRange gate (slightly wider than firing)."""
+        if target is None or not target.alive:
+            return False
+        d = self._distance_3d((tank.x, tank.y, tank.z), (target.x, target.y, target.z))
+        return d <= C.WEAPON_RANGE + _STOP_WHEN_IN_RANGE_SLACK
+
     @staticmethod
     def _distance_3d(a, b) -> int:
         dx = float(a[0] - b[0])
@@ -889,7 +927,7 @@ class Simulation:
         t = tank.attack_target
         if tank.mission_current != C.MISSION_ATTACK or t is None or not t.alive:
             return
-        if tank.navcom is None or not self._in_range(tank, t):
+        if tank.navcom is None or not self._in_stop_when_in_range(tank, t):
             return
         if not self._is_really_moving(tank):
             return
@@ -919,13 +957,13 @@ class Simulation:
         if m == C.MISSION_MOVE:
             moving_or_queued = self._motion_state(tank) or tank.mission_queued != C.MISSION_NONE
             if moving_or_queued:
-                delay = C.CADENCE_MOVE + self._draw(0, C.CADENCE_JITTER_MAX)
+                delay = C.CADENCE_MOVE + self._draw(0, C.CADENCE_JITTER_MAX, tank.seat, now)
             else:
                 self._enter_idle_mode(tank, now)
                 delay = 1
         elif m == C.MISSION_ATTACK:
             self._approach_target(tank, now)
-            delay = C.CADENCE_ATTACK + self._draw(0, C.CADENCE_JITTER_MAX)
+            delay = C.CADENCE_ATTACK + self._draw(0, C.CADENCE_JITTER_MAX, tank.seat, now)
             if C.WEAPON_RANGE <= 0x200:
                 delay //= 2
         elif m in (C.MISSION_GUARD, C.MISSION_STICKY):
@@ -936,7 +974,7 @@ class Simulation:
             if rearm_rem > 0:
                 delay = rearm_rem
             else:
-                delay = C.CADENCE_GUARD + self._draw(0, C.CADENCE_JITTER_MAX)
+                delay = C.CADENCE_GUARD + self._draw(0, C.CADENCE_JITTER_MAX, tank.seat, now)
         else:
             return
         tank.dispatch_timer = (now, delay)
@@ -951,7 +989,7 @@ class Simulation:
         if tank.mission_current == C.MISSION_AREA_GUARD:
             scan_dur = C.AREA_GUARD_TARGETING_DELAY
         else:
-            scan_dur = C.TARGETING_DELAY + self._draw(0, C.CADENCE_JITTER_MAX)
+            scan_dur = C.TARGETING_DELAY + self._draw(0, C.CADENCE_JITTER_MAX, tank.seat, now)
         tank.scan_timer = (now, scan_dur)
         t = tank.attack_target
         if t is not None and tank.passively_acquired:
@@ -1049,7 +1087,7 @@ class Simulation:
             else:
                 jitter = 0
         if jitter is None:
-            jitter = self._draw(C.ROF_JITTER_RANGE[0], C.ROF_JITTER_RANGE[1])
+            jitter = self._draw(C.ROF_JITTER_RANGE[0], C.ROF_JITTER_RANGE[1], tank.seat, now)
         rof = C.WEAPON_ROF + jitter
         tank.rearm_start = now
         tank.rearm_dur = rof
@@ -1317,6 +1355,17 @@ class Simulation:
     # ---------------------------------------------------------------- frame
     def step(self):
         now = self.bf
+        if self._pending_paths:
+            still = []
+            for due, tank, cx, cy in self._pending_paths:
+                if due <= now:
+                    if tank.alive:
+                        self._install_destination_cell(tank, cx, cy)
+                else:
+                    still.append((due, tank, cx, cy))
+            self._pending_paths = still
+        # Phase 1: mission AI and pre-move decisions, all against the
+        # frame-start world (VERA parallel actor admission / AI walk).
         for tank in self.tanks:
             tank.fired_this_frame = False
             if not tank.alive:
@@ -1330,12 +1379,12 @@ class Simulation:
             self._stop_when_in_range_step(tank, now)
             # Foot AI tail
             tank.foot_idle_entry_latch = False
-            # drive locomotor
+        # Phase 2: locomotor movement (VERA narrow-component movement pass).
+        for tank in self.tanks:
+            if not tank.alive:
+                continue
             self._process_active_locomotor(tank, now)
-        # VERA applies every candidate's movement/turn (parallel_pass) before
-        # the ordered fire visits, so a shooter sees its target's post-move
-        # position and applied speed fraction even when the target has a
-        # higher entity id.
+        # Phase 3: ordered fire visits against post-move positions.
         for tank in self.tanks:
             if not tank.alive:
                 continue

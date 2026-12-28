@@ -26,7 +26,7 @@ def seeded_words(seed: int):
             inp = _u32(SEED_TABLE_1[r] ^ mixed)
             high = _i32(inp) >> 16
             low = inp & 0xFFFF
-            square_mix = _u32(_i32((-(high * high) & 0xFFFFFFFF) + (low * low)))
+            square_mix = _u32(_u32(~((high * high) & 0xFFFFFFFF)) + (low * low))
             rotated = _u32((_i32(square_mix) >> 16) | ((square_mix << 16) & 0xFFFFFFFF))
             cross = _u32(high * low)
             nxt = _u32(_u32(_u32(rotated ^ SEED_TABLE_2[r]) + cross) ^ previous)
