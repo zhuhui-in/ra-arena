@@ -19,6 +19,52 @@ using ra_arena::Value;
 char g_dodge_dir = 0;   // 'N' | 'E' | 'S' | 'W' | 0 (no recipe)
 int g_dodge_t0 = -1;    // tick at which recipe rel = 0
 int g_dodge_dist = 0;   // enemy cell distance at trigger
+double g_last_enemy_fire = -1e9;  // estimated frame of the last observed P2 shot
+constexpr double kRofFrames = 66.0;  // P2 shot period: 65 + jitter(0..2)
+constexpr double kEnemyShellSpeedFactor = 0.933;
+
+// Estimate P2's latest fire frame from shells visible in this tick's view.
+// VERA samples the view every 16 frames, while a shell flies ~11 frames, so a
+// shell is seen at most once (at the tick boundary right after it was fired).
+void observe_enemy_shells(const Value& view, int frame, int ux, int uy, int ex, int ey) {
+    const auto& shells = view["enemyProjectiles"].array();
+    if (shells.empty()) return;
+    double ux_c = ux * 256.0 + 128.0, uy_c = uy * 256.0 + 128.0;
+    double ex_c = ex * 256.0 + 128.0, ey_c = ey * 256.0 + 128.0;
+    double D = std::hypot(ux_c - ex_c, uy_c - ey_c);
+    double vh = kEnemyShellSpeedFactor * std::floor(std::sqrt(D * 7.2));
+    if (vh <= 1.0) return;
+    for (const Value& p : shells) {
+        double d = std::hypot(double(p["x"].integer()) - ex_c, double(p["y"].integer()) - ey_c);
+        int elapsed = (int)(d / vh + 0.5);
+        double fe = double(frame) - elapsed + 1.0;  // +1: empirical bias fix
+        if (fe > g_last_enemy_fire) g_last_enemy_fire = fe;
+    }
+}
+
+// Pick the dodge start tick t0 in {tick, tick+1, tick+2} so that the brake boundary
+// B = 16*(t0+2) lands in the best window relative to the predicted P2 shot.
+// Empirical (Python, 288 random games): delta = F - B in [-4..0] wins 92%, [1..6] 77%,
+// <= -5 only 47%.
+int pick_dodge_t0(int tick) {
+    if (g_last_enemy_fire < -1e8) return tick + 1;  // never saw a P2 shot: default
+    double fhat = g_last_enemy_fire + kRofFrames;
+    while (fhat < double(tick * 16) - 12.0) fhat += kRofFrames;
+    int best = tick + 1;
+    double best_u = -1e9;
+    for (int cand = tick; cand <= tick + 2; ++cand) {
+        double dd = fhat - 16.0 * (cand + 2);
+        double u = (dd >= -4.0 && dd <= 0.0) ? 3.0
+                 : (dd >= 1.0 && dd <= 6.0) ? 2.0
+                 : (dd >= 7.0) ? 1.5 : 1.0;
+        u -= 0.001 * std::fabs(dd + 2.0);
+        if (u > best_u) {
+            best_u = u;
+            best = cand;
+        }
+    }
+    return best;
+}
 
 std::string find_cell_action(const std::vector<Value>& actions, const char* kind, int tx, int ty) {
     for (const Value& a : actions) {
@@ -141,6 +187,8 @@ std::vector<std::string> decide(const Value& view) {
     int ady = std::abs(dy);
     int d2 = dx * dx + dy * dy;
 
+    observe_enemy_shells(view, tick * 16, ux, uy, ex, ey);
+
     bool low = hp < 50;
 
     if (!low) {
@@ -170,7 +218,7 @@ std::vector<std::string> decide(const Value& view) {
 
     // ---- Phase 2: low HP dodge ----
     if (g_dodge_t0 < 0) {
-        g_dodge_t0 = tick + 1;
+        g_dodge_t0 = pick_dodge_t0(tick);
         g_dodge_dist = 0;
         if (ady == 0 && adx > 0) g_dodge_dir = dx > 0 ? 'E' : 'W';
         else if (adx == 0 && ady > 0) g_dodge_dir = dy > 0 ? 'S' : 'N';
